@@ -6,3 +6,13 @@ dist/
 corpus*.jsonl
 label-audit/
 .pytest_cache/
+.DS_Store
+*.log
+# local submission bundles (Nephoscan_Code.zip, Report.pdf, Overleaf.zip)
+submission/
+# scratch preview images from tectonic PDF checks
+report/page-*.jpg
+report/r35-*.jpg
+report/rpg-*.jpg
+report/cvpg-*.jpg
+report/cvpage-*.jpg

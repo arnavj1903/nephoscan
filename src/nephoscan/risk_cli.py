@@ -145,6 +145,95 @@ def card(model_dir: Path = typer.Option(DEFAULT_MODEL_DIR, "--model")):
     console.print(json.dumps({k: c[k] for k in ("n_samples", "n_positive", "corpus_sha256", "environment", "limitations")}, indent=2))
 
 
+@data_app.command("synthetic")
+def data_synthetic(
+    out: Path = typer.Option(Path("corpus-demo.jsonl"), "--out", "-o"),
+    repos: int = typer.Option(8, help="Number of synthetic repositories"),
+    per_repo: int = typer.Option(60, help="Commits per repository"),
+    positive_rate: float = typer.Option(0.2, help="Fraction of commits labelled vulnerable"),
+    seed: int = typer.Option(0),
+):
+    """Write a deterministic synthetic corpus for reproducible demos."""
+    from nephoscan.ml.synthetic import write_demo_corpus
+
+    write_demo_corpus(out, n_repos=repos, per_repo=per_repo, positive_rate=positive_rate, seed=seed)
+    console.print(f"[green]synthetic corpus -> {out}[/green]")
+
+
+@risk_app.command("compare")
+def compare(
+    corpus: Path = typer.Argument(..., exists=True, help="JSONL corpus (synthetic or real)"),
+    out: Path = typer.Option(Path("results"), "--out", "-o", help="Directory for metrics and plots"),
+    seed: int = typer.Option(0),
+    test_fraction: float = typer.Option(0.25, help="Fraction of repos held out as test"),
+    no_matching: bool = typer.Option(False, help="Skip time-matched negative sampling"),
+    no_plots: bool = typer.Option(False, help="Skip matplotlib figures (JSON only)"),
+    cv_folds: int = typer.Option(
+        0, "--cv-folds",
+        help="Also run grouped k-fold CV over repositories with bootstrap 95%% CIs (0 to skip)",
+    ),
+    cv_boot: int = typer.Option(2000, help="Bootstrap iterations for the per-metric CI"),
+):
+    """Train seven ML algorithms + heuristic baselines and report the full metric suite."""
+    from nephoscan.ml.compare import (
+        compare_models,
+        cross_validate_models,
+        cv_summary_rows,
+        save,
+        save_cv,
+        summary_rows,
+    )
+    from nephoscan.ml.dataset import load_jsonl
+
+    samples = load_jsonl(corpus)
+    try:
+        result = compare_models(samples, seed=seed, test_fraction=test_fraction, use_matching=not no_matching)
+    except ValueError as e:
+        raise _fail(str(e))
+    path = save(result, out)
+    table = Table(title=f"Model comparison ({result.n_train} train / {result.n_test} test commits)")
+    for col in summary_rows(result)[0]:
+        table.add_column(col)
+    for row in summary_rows(result)[1:]:
+        table.add_row(*row)
+    console.print(table)
+    console.print(f"metrics JSON -> {path}")
+
+    cv_result = None
+    if cv_folds > 0:
+        console.print(f"Running grouped {cv_folds}-fold CV with {cv_boot}-iter bootstrap CIs...")
+        try:
+            cv_result = cross_validate_models(
+                samples, k=cv_folds, seed=seed, use_matching=not no_matching, n_boot=cv_boot
+            )
+        except ValueError as e:
+            raise _fail(str(e))
+        cv_path = save_cv(cv_result, out)
+        cv_table = Table(
+            title=f"Grouped {cv_result.n_folds}-fold CV over repositories "
+                  f"({cv_result.n_samples} matched commits; 95% cluster-bootstrap CIs)"
+        )
+        for col in cv_summary_rows(cv_result)[0]:
+            cv_table.add_column(col)
+        for row in cv_summary_rows(cv_result)[1:]:
+            cv_table.add_row(*row)
+        console.print(cv_table)
+        console.print(f"CV JSON -> {cv_path}")
+
+    if not no_plots:
+        try:
+            from nephoscan.ml.plots import plot_all, plot_cv_bars
+
+            figs = plot_all(result, out)
+            for name, p in figs.items():
+                console.print(f"  {name:10s} -> {p}")
+            if cv_result is not None:
+                cv_fig = plot_cv_bars(cv_result, out / "cv_bars.png")
+                console.print(f"  cv_bars    -> {cv_fig}")
+        except ImportError:
+            console.print("[yellow]matplotlib not installed; skipping plots[/yellow]")
+
+
 @risk_app.command("score")
 def score(
     rev_range: str = typer.Argument("origin/main..HEAD", help="Git revision range to score"),
